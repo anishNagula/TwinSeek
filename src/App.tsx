@@ -1,7 +1,6 @@
 
 import { useState, type FormEvent } from "react";
 import { supabase } from "./lib/supabase";
-import { findMatches, type Profile } from "./lib/matching";
 import "./App.css";
 
 const zodiac = [
@@ -37,35 +36,34 @@ const initial = {
 };
 
 type FormData = typeof initial;
-type JoinedKey = "self_joined" | "twin_joined";
 
-async function hashToken(token: string): Promise<string> {
-  const data = new TextEncoder().encode(token);
-  const digest = await crypto.subtle.digest("SHA-256", data);
+interface Match {
+  id: string;
+  display_name: string;
+  self_location: string;
+  self_age: number;
+  score: number;
+}
 
-  return Array.from(new Uint8Array(digest))
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+interface SubmitResult {
+  profile_id: string;
+  matches: Match[];
 }
 
 function App() {
   const [form, setForm] = useState<FormData>(initial);
-
-  const [matches, setMatches] = useState<
-    ReturnType<typeof findMatches>
-  >([]);
-
-  const [loading, setLoading] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
-  const [error, setError] = useState("");
-
-  const [currentProfile, setCurrentProfile] =
-    useState<Profile | null>(null);
-
+  const [matches, setMatches] = useState<Match[]>([]);
+  const [profileId, setProfileId] = useState("");
   const [deletionToken, setDeletionToken] = useState("");
   const [deletionInput, setDeletionInput] = useState("");
+
+  const [loading, setLoading] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+
+  const [error, setError] = useState("");
   const [deleteMessage, setDeleteMessage] = useState("");
+  const [copied, setCopied] = useState(false);
 
   function update(key: keyof FormData, value: string) {
     setForm((old) => ({
@@ -82,10 +80,9 @@ function App() {
     setMatches([]);
 
     try {
-      // Generate a private code that the user can use to delete
-      // this submission later.
+      // This token is shown once to the user.
+      // Supabase stores only its SHA-256 hash.
       const token = crypto.randomUUID();
-      const tokenHash = await hashToken(token);
 
       const payload = {
         ...form,
@@ -94,40 +91,29 @@ function App() {
         twin_location: form.twin_location.trim(),
         self_age: Number(form.self_age),
         twin_age: Number(form.twin_age),
-        deletion_token_hash: tokenHash,
       };
 
-      const { data: inserted, error: insertError } = await supabase
-        .from("profiles")
-        .insert(payload)
-        .select()
-        .single();
-
-      if (insertError) throw insertError;
-
-      const profile = inserted as Profile;
-
-      setCurrentProfile(profile);
-      setDeletionToken(token);
-
-      const { data: profiles, error: fetchError } = await supabase
-        .from("profiles")
-        .select("*");
-
-      if (fetchError) throw fetchError;
-
-      const results = findMatches(
-        profile,
-        profiles as Profile[],
+      const { data, error: submitError } = await supabase.rpc(
+        "submit_profile",
+        {
+          p_profile: payload,
+          p_deletion_token: token,
+        },
       );
 
-      setMatches(results);
+      if (submitError) throw submitError;
+
+      const result = data as SubmitResult;
+
+      setProfileId(result.profile_id);
+      setMatches(result.matches ?? []);
+      setDeletionToken(token);
       setSubmitted(true);
     } catch (err) {
       setError(
         err instanceof Error
           ? err.message
-          : "Something went wrong.",
+          : "Something went wrong. Please try again.",
       );
     } finally {
       setLoading(false);
@@ -135,24 +121,23 @@ function App() {
   }
 
   async function refreshMatches() {
-    if (!currentProfile) return;
+    if (!profileId || !deletionToken) return;
 
     setLoading(true);
     setError("");
 
     try {
-      const { data: profiles, error: fetchError } = await supabase
-        .from("profiles")
-        .select("*");
-
-      if (fetchError) throw fetchError;
-
-      const results = findMatches(
-        currentProfile,
-        profiles as Profile[],
+      const { data, error: refreshError } = await supabase.rpc(
+        "refresh_my_matches",
+        {
+          p_profile_id: profileId,
+          p_deletion_token: deletionToken,
+        },
       );
 
-      setMatches(results);
+      if (refreshError) throw refreshError;
+
+      setMatches((data as Match[]) ?? []);
     } catch (err) {
       setError(
         err instanceof Error
@@ -164,6 +149,16 @@ function App() {
     }
   }
 
+  async function copyDeletionCode() {
+    try {
+      await navigator.clipboard.writeText(deletionToken);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError("Unable to copy the code. Please select and copy it manually.");
+    }
+  }
+
   async function deleteProfile() {
     const token = deletionInput.trim();
 
@@ -172,11 +167,11 @@ function App() {
       return;
     }
 
-    if (!window.confirm(
-      "Are you sure you want to permanently delete your submission?",
-    )) {
-      return;
-    }
+    const confirmed = window.confirm(
+      "Permanently delete this submission? This cannot be undone.",
+    );
+
+    if (!confirmed) return;
 
     setDeleting(true);
     setDeleteMessage("");
@@ -185,26 +180,21 @@ function App() {
     try {
       const { data, error: deleteError } = await supabase.rpc(
         "delete_my_profile",
-        { p_token: token },
+        {
+          p_token: token,
+        },
       );
 
       if (deleteError) throw deleteError;
 
       if (!data) {
         setDeleteMessage(
-          "That deletion code is invalid. Please check it and try again.",
+          "That deletion code is invalid or the submission has already been deleted.",
         );
         return;
       }
 
-      setForm(initial);
-      setMatches([]);
-      setCurrentProfile(null);
-      setDeletionToken("");
-      setDeletionInput("");
-      setSubmitted(false);
-      setDeleteMessage("");
-      setError("");
+      resetForm();
     } catch (err) {
       setDeleteMessage(
         err instanceof Error
@@ -234,6 +224,7 @@ function App() {
           min={type === "number" ? 13 : undefined}
           max={type === "number" ? 100 : undefined}
           step={type === "number" ? 1 : undefined}
+          maxLength={type === "text" ? 100 : undefined}
           onChange={(e) => update(key, e.target.value)}
         />
       </label>
@@ -270,11 +261,8 @@ function App() {
 
   function monthYearField(
     label: string,
-    prefix: "self" | "twin",
+    key: "self_joined" | "twin_joined",
   ) {
-    const key: JoinedKey =
-      prefix === "self" ? "self_joined" : "twin_joined";
-
     return (
       <label className="field">
         <span>{label}</span>
@@ -283,7 +271,9 @@ function App() {
           type="month"
           required
           min="2008-01"
-          max={`${currentYear}-12`}
+          max={`${currentYear}-${String(
+            new Date().getMonth() + 1,
+          ).padStart(2, "0")}`}
           value={form[key]}
           onChange={(e) => update(key, e.target.value)}
         />
@@ -292,35 +282,43 @@ function App() {
   }
 
   function profileFields(prefix: "self" | "twin") {
+    const locationKey =
+      prefix === "self" ? "self_location" : "twin_location";
+
+    const ageKey =
+      prefix === "self" ? "self_age" : "twin_age";
+
+    const zodiacKey =
+      prefix === "self" ? "self_zodiac" : "twin_zodiac";
+
+    const timeKey =
+      prefix === "self"
+        ? "self_listening_time"
+        : "twin_listening_time";
+
+    const joinedKey =
+      prefix === "self" ? "self_joined" : "twin_joined";
+
     return (
       <div className="fields">
         {textField(
           "Location",
-          `${prefix}_location` as keyof FormData,
+          locationKey,
           "text",
           "e.g. Quebec, Canada",
         )}
 
-        {textField(
-          "Age",
-          `${prefix}_age` as keyof FormData,
-          "number",
-          "25",
-        )}
+        {textField("Age", ageKey, "number", "25")}
 
-        {selectField(
-          "Zodiac sign",
-          `${prefix}_zodiac` as keyof FormData,
-          zodiac,
-        )}
+        {selectField("Zodiac sign", zodiacKey, zodiac)}
 
         {selectField(
           "Usual listening time",
-          `${prefix}_listening_time` as keyof FormData,
+          timeKey,
           times,
         )}
 
-        {monthYearField("Spotify joined", prefix)}
+        {monthYearField("Spotify joined", joinedKey)}
       </div>
     );
   }
@@ -328,18 +326,19 @@ function App() {
   function resetForm() {
     setForm(initial);
     setMatches([]);
-    setCurrentProfile(null);
+    setProfileId("");
     setDeletionToken("");
     setDeletionInput("");
     setDeleteMessage("");
     setSubmitted(false);
     setError("");
+    setCopied(false);
   }
 
   return (
     <main className="app">
       <nav className="nav">
-        <a href="#" className="logo">
+        <a href="/" className="logo">
           twinseek<span>.</span>
         </a>
 
@@ -403,9 +402,9 @@ function App() {
 
           <p className="privacy">
             Use a nickname and approximate location. Your
-            submitted clues are searchable by other users.
-            Save your deletion code after submitting if you
-            may want to remove your profile later.
+            profile clues are used to find reciprocal matches.
+            You can delete your submission using the private
+            deletion code shown after submitting.
           </p>
 
           {error && <p className="error">{error}</p>}
@@ -440,17 +439,16 @@ function App() {
           {error && <p className="error">{error}</p>}
 
           {matches.map((match) => (
-            <article className="match" key={match.profile.id}>
+            <article className="match" key={match.id}>
               <div>
                 <span className="match-label">
                   RECIPROCAL MATCH
                 </span>
 
-                <h3>{match.profile.display_name}</h3>
+                <h3>{match.display_name}</h3>
 
                 <p>
-                  {match.profile.self_location} · Age{" "}
-                  {match.profile.self_age}
+                  {match.self_location} · Age {match.self_age}
                 </p>
               </div>
 
@@ -475,24 +473,34 @@ function App() {
 
               <div>
                 <h2>Your deletion code</h2>
-                <p>Keep this code somewhere safe</p>
+                <p>Save this code somewhere safe</p>
               </div>
             </div>
 
             <p>
-              Use this private code if you ever want to
-              permanently remove this submission.
+              This code is the only way to delete your
+              submission without an account. We cannot
+              recover it if you lose it.
             </p>
 
             <code className="deletion-code">
               {deletionToken}
             </code>
 
+            <button
+              type="button"
+              className="submit"
+              onClick={copyDeletionCode}
+            >
+              {copied ? "Copied!" : "Copy deletion code"}
+            </button>
+
             <label className="field">
               <span>Delete a submission</span>
 
               <input
                 type="text"
+                autoComplete="off"
                 placeholder="Paste your deletion code"
                 value={deletionInput}
                 onChange={(e) => setDeletionInput(e.target.value)}

@@ -626,3 +626,53 @@ footer span:last-child {
 .delete-submit {
   margin-top: 12px;
 }
+
+
+.deletion-section {
+  margin-top: 32px;
+}
+
+.deletion-section > p {
+  line-height: 1.6;
+  margin-bottom: 16px;
+}
+
+.deletion-code {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  padding: 16px;
+  margin: 16px 0;
+  border: 1px solid var(--border, #303030);
+  border-radius: 8px;
+  background: var(--surface, #171717);
+  color: var(--accent, #1ed760);
+  font-size: 14px;
+  line-height: 1.6;
+  user-select: all;
+}
+
+.deletion-section .field {
+  margin-top: 20px;
+}
+
+.delete-submit {
+  margin-top: 12px;
+}
+
+input[type="month"] {
+  color-scheme: dark;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+@media (max-width: 520px) {
+  .deletion-code {
+    font-size: 12px;
+  }
+}
+
