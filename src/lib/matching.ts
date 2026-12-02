@@ -1,3 +1,4 @@
+
 export interface Profile {
   id: string;
   display_name: string;
@@ -15,19 +16,21 @@ export interface Profile {
   twin_joined: string;
 }
 
-function normalize(value: string) {
+function normalize(value: string): string {
   return value
-    .trim()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
-    .replace(/[.,]/g, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
     .replace(/\s+/g, " ");
 }
 
-function compareLocation(a: string, b: string) {
+function compareLocation(a: string, b: string): number {
   return normalize(a) === normalize(b) ? 25 : 0;
 }
 
-function compareAge(a: number, b: number) {
+function compareAge(a: number, b: number): number {
   const difference = Math.abs(a - b);
 
   if (difference === 0) return 20;
@@ -36,24 +39,29 @@ function compareAge(a: number, b: number) {
   return 0;
 }
 
-function compareExact(a: string, b: string, points: number) {
+function compareExact(
+  a: string,
+  b: string,
+  points: number,
+): number {
   return normalize(a) === normalize(b) ? points : 0;
 }
 
-// How closely does one person's actual profile
-// resemble another person's reported Audio Twin?
 export function directionalScore(
   target: Profile,
-  candidate: Profile
-) {
+  candidate: Profile,
+): number {
   return (
-    compareLocation(target.twin_location, candidate.self_location) +
+    compareLocation(
+      target.twin_location,
+      candidate.self_location,
+    ) +
     compareAge(target.twin_age, candidate.self_age) +
     compareExact(target.twin_zodiac, candidate.self_zodiac, 10) +
     compareExact(
       target.twin_listening_time,
       candidate.self_listening_time,
-      20
+      20,
     ) +
     compareExact(target.twin_joined, candidate.self_joined, 25)
   );
@@ -68,7 +76,7 @@ export interface Match {
 
 export function findMatches(
   current: Profile,
-  profiles: Profile[]
+  profiles: Profile[],
 ): Match[] {
   return profiles
     .filter((candidate) => candidate.id !== current.id)
@@ -86,7 +94,8 @@ export function findMatches(
     .filter(
       (match) =>
         match.forwardScore >= 90 &&
-        match.reverseScore >= 90
+        match.reverseScore >= 90,
     )
     .sort((a, b) => b.score - a.score);
 }
+
